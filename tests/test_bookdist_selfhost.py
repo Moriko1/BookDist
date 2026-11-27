@@ -86,7 +86,8 @@ async def test_stdio_submission_rejects_unsupported_evidence_then_accepts_same_l
         url = f"http://127.0.0.1:{listener.getsockname()[1]}"
         app = make_app(base, sessions, selfhost=True, auth=make_settings(selfhost=True, base_url=url),
                        providers={})
-        server = uvicorn.Server(uvicorn.Config(app, log_level="critical", access_log=False))
+        # The in-process server shares pytest's logger levels, handlers, and propagation.
+        server = uvicorn.Server(uvicorn.Config(app, log_config=None))
         serving = asyncio.create_task(server.serve(sockets=[listener]))
         try:
             async with asyncio.timeout(15):
