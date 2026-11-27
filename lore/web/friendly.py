@@ -51,9 +51,30 @@ FIXED = {
     "forbidden": "That isn't allowed.",
     "method_not_allowed": "That isn't allowed.",
     "invalid_request": "That request couldn't be read.",
+    "invalid_client": "Provide a client ID of 1 to 128 characters.",
+    "invalid_book": "Provide a book ID of 1 to 200 characters.",
+    "invalid_result": "The response did not match this task's schema.",
+    "unknown_schema": "The installed worker cannot validate this task type.",
+    "lease_mismatch": "The lease does not belong to this submission.",
+    "lease_expired": "Claim the task again before submitting.",
+    "result_conflict": "A different result was already accepted.",
     "unsupported": "That request couldn't be read.",
     "account_deleted": "This account was deleted.",
 }
+
+# Other invalid_result diagnostics can contain request-controlled field names
+# from a schema validator. Only these exact, application-authored messages
+# can replace the fixed fallback on a public response.
+_TASK_VALIDATION_MESSAGES = frozenset({
+    "This task expects a nonempty text response.",
+    "Answer this question with yes or no.",
+    "Provide one correctly numbered answer for each supplied question.",
+    "Include all required fields from this task's schema.",
+    "Each relationship needs a verbatim quote from this task's source passage.",
+    "Each quote must be a supported verbatim span from one of this task's original passages.",
+    "Response must be valid JSON.",
+    "Response exceeds the 256 KiB limit.",
+})
 
 # Codes whose message LORE writes itself from the request ("no world 'x'",
 # "a book can be at most 50 MB"): passed on, scrubbed. The fallback is used
@@ -183,6 +204,10 @@ def public_error(error: object, rid: str | None = None) -> dict:
         message = message or PASS[code]
     elif code in FIXED:
         message = FIXED[code].format(rid=rid)
+        if code == "invalid_result":
+            raw = err.get("message")
+            if isinstance(raw, str) and raw in _TASK_VALIDATION_MESSAGES:
+                message = raw
     else:
         code, message = "internal", GENERIC.format(rid=rid)
     out = {"code": code, "message": message, "request_id": rid}
