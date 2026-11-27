@@ -7,7 +7,7 @@ import { HistorySidebar } from "./components/HistorySidebar";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { TopBar } from "./components/TopBar";
 import { HISTORY } from "./messages";
-import { isMulti } from "./routing";
+import { isBookDist, isMulti } from "./routing";
 import { applyMotion, loadInternals, loadMotion, saveInternals } from "./settings";
 import { applyTheme, loadTheme } from "./theme";
 import type { Book, Me, SubgraphData, World } from "./types";
@@ -35,12 +35,13 @@ export default function App() {
   // Local mode never shows the key screen: there are no keys to save there (a model is chosen in Settings).
   useEffect(() => (isMulti() ? onKeyProblem((p) => setKeyState(p === "key_invalid" ? "invalid" : "missing")) : undefined), []);
   if (keyState === "checking") return <div className="app" aria-busy="true" />;
-  if (keyState === "missing" || keyState === "invalid")
+  const needsProvider = keyState === "missing" || keyState === "invalid";
+  if (needsProvider && !isBookDist())
     return <KeyOnboarding reason={keyState} onDone={() => setKeyState("ok")} />;
-  return <ReadingApp me={me} />;
+  return <ReadingApp me={me} codexChat={needsProvider} />;
 }
 
-function ReadingApp({ me }: { me: Me | null }) {
+function ReadingApp({ me, codexChat }: { me: Me | null; codexChat: boolean }) {
   // The remembered world choice; the list of worlds (null while loading) can still overrule it.
   const [stored, setStored] = useState<string | null>(() => loadWorld());
   const [worlds, setWorlds] = useState<World[] | null>(null);
@@ -138,8 +139,10 @@ function ReadingApp({ me }: { me: Me | null }) {
           <HistorySidebar items={ask.history} current={ask.current} world={world} worlds={worlds ?? []} onReplay={replay} onDelete={ask.remove}
             onClear={ask.clearHistory} onNew={newQuestion} onClose={closeDrawer} />
         )}
-        <ChatPane ask={ask} limited={limited} showInternals={showInternals} resetsAt={resetsAt} onHoverChunks={setHoverChunks} overview={overview}
-          onSection={(index) => setReading((r) => (r.run === ask.run && r.index === index ? r : { run: ask.run, index }))} />
+        {codexChat ? <section className="pane chat" aria-label="Conversation">
+          <div className="thread"><div className="empty"><p>Ask your BookDist Codex chat about this library.</p></div></div>
+        </section> : <ChatPane ask={ask} limited={limited} showInternals={showInternals} resetsAt={resetsAt} onHoverChunks={setHoverChunks} overview={overview}
+          onSection={(index) => setReading((r) => (r.run === ask.run && r.index === index ? r : { run: ask.run, index }))} />}
         <GraphPane key={ask.run} state={ask.state} hiddenBooks={hiddenBooks} hoverChunks={hoverChunks} noBooks={noBooks} books={books} overview={overview} world={world} positionVersion={positionVersion} onAsk={ask.ask}
           section={reading.run === ask.run ? reading.index : null} />
       </div>

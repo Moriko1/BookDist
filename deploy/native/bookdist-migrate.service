@@ -1,0 +1,14 @@
+[Unit]
+Description=BookDist database migration
+Before=bookdist-web.service bookdist-worker.service
+
+[Service]
+Type=oneshot
+User=bookdist
+Group=bookdist
+EnvironmentFile=/etc/bookdist/bookdist.env
+WorkingDirectory=/opt/bookdist/current
+ExecStart=/opt/bookdist/current/.venv/bin/lore migrate
+RemainAfterExit=yes
+UMask=0077
+NoNewPrivileges=true

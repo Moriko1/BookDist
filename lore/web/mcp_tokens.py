@@ -30,7 +30,7 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
                         status_code=status, headers=NO_STORE)
 
 
-def build_mcp_token_router(ctx: AuthContext) -> APIRouter:
+def build_mcp_token_router(ctx: AuthContext, *, bookdist: bool = False) -> APIRouter:
     router = APIRouter()
 
     def user_id(request: Request) -> str | None:
@@ -60,13 +60,16 @@ def build_mcp_token_router(ctx: AuthContext) -> APIRouter:
         except (ValueError, UnicodeDecodeError):
             body = None
         name = body.get("name") if isinstance(body, dict) else None
+        purpose = body.get("purpose", "read") if isinstance(body, dict) else "read"
+        if purpose != "read" and (purpose != "bookdist_writer" or not bookdist):
+            return _error(400, "bad_request", "Unsupported token purpose.")
         with ctx.sessions() as db:
             if not ratelimit.allow(db, "mcp_token", uid, T.CREATES_PER_HOUR, ctx.now()):
                 db.commit()
                 return _error(429, "rate_limited",
                               "Too many new tokens this hour. Please try again later.")
             try:
-                row, raw = T.create(db, uid, name, ctx.now())
+                row, raw = T.create(db, uid, name, ctx.now(), bookdist_writer=purpose == "bookdist_writer")
             except T.BadName as exc:
                 db.commit()  # the attempt still counts
                 return _error(400, "bad_request", str(exc).capitalize() + ".")

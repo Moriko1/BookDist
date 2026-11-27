@@ -213,6 +213,9 @@ def build(creds: Credentials, config, site: str, *,
     """The TextModel for `site`. Gemini: exactly the client the site always built."""
     if site not in roles.SITES:
         raise ValueError(f"unknown model call site {site!r}")
+    if creds.provider == "codex":
+        from lore.bookdist.provider import CodexTextModel
+        return CodexTextModel(config, site)
     if creds.provider == GEMINI:
         return GeminiClient(creds.key, models=gemini_models, recorder=recorder)
     if creds.provider == ANTHROPIC:

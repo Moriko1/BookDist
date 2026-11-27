@@ -1,0 +1,20 @@
+[Unit]
+Description=BookDist LORE book worker
+Requires=bookdist-migrate.service
+Wants=bookdist-ollama.service
+After=bookdist-migrate.service bookdist-ollama.service
+
+[Service]
+User=bookdist
+Group=bookdist
+EnvironmentFile=/etc/bookdist/bookdist.env
+WorkingDirectory=/opt/bookdist/current
+ExecStart=/opt/bookdist/current/.venv/bin/lore worker
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

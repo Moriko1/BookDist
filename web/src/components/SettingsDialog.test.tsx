@@ -50,7 +50,8 @@ const localModelBody = { active: { provider: "gemini", model: null, fast_model: 
   saved: null, file: { provider: "gemini", model: null, fast_model: null, base_url: null }, default_base_url: "http://localhost:8080/v1" };
 type Call = { url: string; method: string; body?: string };
 function serve({ role = "user", providers = [gemini, claude, row("openai")] as Info[], name = "Ada" as string | null,
-  usage = usageBody as Record<string, unknown>, hint = false, quota = quotaBody as Record<string, unknown> } = {}) {
+  usage = usageBody as Record<string, unknown>, hint = false, quota = quotaBody as Record<string, unknown>,
+  bookdist = false } = {}) {
   const calls: Call[] = [];
   let state = { active: providers.find((p) => p.active)?.provider ?? "gemini", providers, daily_token_cap: null,
     gemini_paid: providers.some((p) => p.provider === "gemini" && p.paid_tier), gemini_paid_hint: hint };
@@ -82,7 +83,7 @@ function serve({ role = "user", providers = [gemini, claude, row("openai")] as I
     if (url === "/api/me/export") return new Response(new Blob(["PK"]), { headers: { "content-disposition": 'attachment; filename="lore-data-2026-11-07.zip"' } });
     if (url === "/api/me/delete") return json({ deleted: true });
     const multiDoc = document.querySelector('meta[name="lore-multi"]') !== null;
-    if (url === "/api/mcp") return json(multiDoc ? { ...hostedBody, oauth: oauthOn } : mcpBody);
+    if (url === "/api/mcp") return json(multiDoc ? { ...hostedBody, oauth: oauthOn, bookdist_writer: bookdist } : mcpBody);
     if (url === "/api/me/mcp-connections") return json({ connections: mcpApps });
     if (url.startsWith("/api/me/mcp-connections/") && method === "DELETE") {
       mcpApps = mcpApps.filter((a) => !url.endsWith(`/${a.id}`));
@@ -90,10 +91,12 @@ function serve({ role = "user", providers = [gemini, claude, row("openai")] as I
     }
     if (url === "/api/me/mcp-tokens" && method === "GET") return json({ tokens: mcpTokens, max_tokens: 2 });
     if (url === "/api/me/mcp-tokens" && method === "POST") {
-      const made = { id: `t${mcpTokens.length + 1}`, name: JSON.parse(init.body as string).name, prefix: "lore_AbCdEfG",
+      const input = JSON.parse(init.body as string);
+      const prefix = input.purpose === "bookdist_writer" ? "bdw_AbCdEfG" : "lore_AbCdEfG";
+      const made = { id: `t${mcpTokens.length + 1}`, name: input.name, prefix,
         created_at: new Date(now).toISOString(), last_used_at: null };
       mcpTokens = [...mcpTokens, made];
-      return json({ ...made, token: "lore_AbCdEfGsecretsecretsecret" }, 201);
+      return json({ ...made, token: prefix + "secretsecretsecret" }, 201);
     }
     if (url.startsWith("/api/me/mcp-tokens/") && method === "DELETE") {
       mcpTokens = mcpTokens.filter((t) => !url.endsWith(`/${t.id}`));
@@ -581,6 +584,21 @@ test("MCP (multi): Create token shows it once, fills the snippets, and lists it;
   await waitFor(() => expect(within(panel()).queryByText("Work laptop")).toBeNull());
   expect(within(panel()).queryByText(SETTINGS.mcpTokenOnce)).toBeNull();  // the revoked token's secret is gone too
   expect(calls.some((c) => c.url === "/api/me/mcp-tokens/t2" && c.method === "DELETE")).toBe(true);
+});
+
+test("BookDist writer access requires opt-in and keeps the writer out of reader setup snippets", async () => {
+  markMulti();
+  const calls = serve({ bookdist: true });
+  await openAt("mcp");
+  const optIn = await within(panel()).findByRole("checkbox", { name: /Allow BookDist/ });
+  expect(optIn).not.toBeChecked();
+  await userEvent.click(optIn);
+  await userEvent.type(within(panel()).getByLabelText(SETTINGS.mcpTokenName), "Desktop");
+  await userEvent.click(within(panel()).getByRole("button", { name: SETTINGS.mcpCreate }));
+  expect(await within(panel()).findByText("Desktop · BookDist writer")).toBeInTheDocument();
+  expect(within(panel()).getAllByText(/bdw_AbCdEfGsecretsecretsecret/)).toHaveLength(1);
+  const post = calls.find((c) => c.url === "/api/me/mcp-tokens" && c.method === "POST")!;
+  expect(JSON.parse(post.body!)).toEqual({ name: "Desktop", purpose: "bookdist_writer" });
 });
 
 test("MCP (multi): a token needs a name", async () => {

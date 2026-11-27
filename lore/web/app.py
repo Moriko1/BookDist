@@ -405,6 +405,8 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
     selfhost = selfhost_enabled() if selfhost is None else selfhost
     multi = multi_user_enabled() if multi_user is None else multi_user
     multi = multi or selfhost
+    from lore.bookdist.tasks import enabled as bookdist_enabled
+    bookdist = selfhost and bookdist_enabled()
     auth_ctx = None
     if multi and config.llm.provider == "openai_compatible":
         # Local mode only: a server-side base URL steered by users is SSRF.
@@ -533,7 +535,7 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
         from lore.web.keys import build_key_router
         api.include_router(build_key_router(auth_ctx, key_service))
         from lore.web.mcp_tokens import build_mcp_token_router
-        api.include_router(build_mcp_token_router(auth_ctx))
+        api.include_router(build_mcp_token_router(auth_ctx, bookdist=bookdist))
         oauth_provider = None
         if _oauth_origin_ok(auth_ctx.settings.origin):
             from lore.mcp.oauth import LoreOAuthProvider
@@ -549,7 +551,8 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
 
     def needs_key(user: CurrentUser) -> JSONResponse | None:
         """Multi mode: 409 key_required for a user with no Gemini key yet."""
-        if not multi:
+        from lore.bookdist.tasks import enabled as codex_processing
+        if not multi or codex_processing():
             return None
         from lore.web.keys import key_error
         missing = key_error(user.id, key_service)
@@ -998,6 +1001,9 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
         when the estimate is above the confirmation threshold it does not
         start at all: the reply carries the estimate, and Continue (the
         user's confirmation) starts it."""
+        from lore.bookdist.tasks import enabled as codex_processing
+        if multi and codex_processing():
+            return begin_processing(user, cfg, book_id)
         now = now_utc()
         provider, _model = processing_choice(user, cfg)
         if provider != "gemini" or gemini_paid_for(user, cfg):
@@ -1053,8 +1059,18 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
                 runner_slot.release()
         return {"state": "processing"}
 
+    upload_user = current_user
+    if bookdist:
+        from lore.web.bookdist import build_router as bookdist_router, writer
+        api.include_router(bookdist_router(auth_ctx, library_of))
+
+        def upload_user(request: Request) -> CurrentUser:
+            if "authorization" in request.headers:
+                return writer(auth_ctx, request)[0]
+            return current_user(request)
+
     api.include_router(build_upload_router(UploadDeps(
-        multi=multi, current_user=current_user, library_of=library_of,
+        multi=multi, current_user=upload_user, library_of=library_of,
         needs_key=needs_key, central=lambda: sessions[0], start=start_processing,
         now=auth_ctx.now if auth_ctx is not None else (lambda: datetime.now(timezone.utc)),
         settings=upload_settings or UploadSettings.from_env(), throttle=throttle)))
@@ -1253,6 +1269,7 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
             return JSONResponse({"hosted": True, "base_url": origin,
                                  "mcp_url": f"{origin}/mcp",
                                  "max_tokens": MAX_TOKENS_PER_USER,
+                                 **({"bookdist_writer": True} if bookdist else {}),
                                  "oauth": hosted is not None and hosted.provider is not None},
                                 headers={"Cache-Control": "no-store"})
         out = mcp_setup(config, _lore_executable(), _port_open(MCP_PORT))
@@ -1459,6 +1476,8 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
         marks = '<meta name="lore-multi" content="1">'
         if selfhost:  # password sign-in, setup, the admin's provider (web/src/routing.ts)
             marks += '<meta name="lore-selfhost" content="1">'
+        if bookdist:
+            marks += '<meta name="bookdist-processing" content="codex">'
         html = index.read_text(encoding="utf-8").replace("</head>", marks + "</head>", 1)
         if public is not None and auth_ctx is not None and not selfhost:
             from lore.auth.current import session_user
@@ -1604,6 +1623,11 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
         @api.get("/app", include_in_schema=False)
         @api.get("/admin", include_in_schema=False)
         def private_page(request: Request):
+            if bookdist and request.url.path == "/app" and not session_user(request):
+                passage = request.query_params.get("passage", "")
+                if 0 < len(passage) <= 200:
+                    from urllib.parse import urlencode
+                    return _redirect("/signin?" + urlencode({"passage": passage}))
             return _spa_page() if session_user(request) else _redirect("/signin")
 
     @api.get("/healthz", include_in_schema=False)

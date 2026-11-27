@@ -1,0 +1,3 @@
+deploy/native/*.sh text eol=lf
+deploy/native/*.service text eol=lf
+deploy/native/*.example text eol=lf

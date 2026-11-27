@@ -5,9 +5,10 @@ its owner once, when it is made. Only its SHA-256 is stored (the same rule as
 session ids and magic links, lore.auth.tokens), with a short prefix so a list
 can tell tokens apart. A database copy holds nothing that works as a token.
 
-A token reads its owner's library through /mcp and nothing else: the web API
-authenticates by session cookie only, so a token can neither mint tokens nor
-reach any /api route. Revoking marks the row (`revoked_at`); a revoked token,
+An ordinary token reads its owner's library through /mcp. BookDist writers
+have a distinct `bdw_` prefix and are resolved only by the import and work
+routes. Both use the same one-time display, storage and revocation flow.
+Revoking marks the row (`revoked_at`); a revoked token,
 an unknown one and one whose owner is not active all fail the same way.
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ from lore.auth.tokens import hash_token
 from lore.central.models import McpToken, User
 
 TOKEN_PREFIX = "lore_"
+WRITER_PREFIX = "bdw_"
 PREFIX_CHARS = 12          # `lore_` and the first 7 random characters, for display
 MAX_TOKEN_CHARS = 128      # a real token is 48; refuse to hash anything bigger
 MAX_TOKENS_PER_USER = 10   # active (unrevoked) tokens
@@ -59,13 +61,14 @@ def _active(db: Session, user_id: str) -> int:
         McpToken.user_id == user_id, McpToken.revoked_at.is_(None))) or 0
 
 
-def create(db: Session, user_id: str, name: object, now: datetime) -> tuple[McpToken, str]:
+def create(db: Session, user_id: str, name: object, now: datetime, *,
+           bookdist_writer: bool = False) -> tuple[McpToken, str]:
     """A new token for `user_id`: (its row, the token itself). The caller
     commits and shows the token once; it is never stored or logged."""
     name = clean_name(name)
     if _active(db, user_id) >= MAX_TOKENS_PER_USER:
         raise TooManyTokens()
-    raw = new_token()
+    raw = WRITER_PREFIX + secrets.token_urlsafe(32) if bookdist_writer else new_token()
     row = McpToken(id=uuid.uuid4().hex, user_id=user_id, name=name,
                    token_hash=hash_token(raw), prefix=raw[:PREFIX_CHARS],
                    created_at=now)
@@ -103,10 +106,12 @@ def looks_like(raw: object) -> bool:
             and len(TOKEN_PREFIX) < len(raw) <= MAX_TOKEN_CHARS)
 
 
-def resolve(db: Session, raw: object, now: datetime) -> McpToken | None:
+def resolve(db: Session, raw: object, now: datetime, *, bookdist_writer: bool = False) -> McpToken | None:
     """The token's row when it is live and its owner active, else None.
     Stamps `last_used_at` (at most once a LAST_USED_EVERY); the caller commits."""
-    if not looks_like(raw):
+    prefix = WRITER_PREFIX if bookdist_writer else TOKEN_PREFIX
+    if not (isinstance(raw, str) and raw.startswith(prefix)
+            and len(prefix) < len(raw) <= MAX_TOKEN_CHARS):
         return None
     row = db.scalar(sa.select(McpToken).where(McpToken.token_hash == hash_token(raw)))
     if row is None or row.revoked_at is not None:

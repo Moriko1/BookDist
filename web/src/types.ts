@@ -90,7 +90,7 @@ export interface McpInfo { stdio_command: string; http_command: string; http_url
 export interface McpCheck { ok: boolean; lore_found: boolean; tools: { name: string; summary: string }[]; problem: string | null;
   library_found?: boolean; hosted?: boolean }
 // Multi mode's GET /api/mcp: the hosted endpoint's address (the page builds the snippets).
-export interface McpHosted { hosted: true; base_url: string; mcp_url: string; max_tokens: number; oauth: boolean }
+export interface McpHosted { hosted: true; base_url: string; mcp_url: string; max_tokens: number; oauth: boolean; bookdist_writer?: boolean }
 // One personal access token as listed (never the token itself; `token` only in the reply that made it).
 export interface McpToken { id: string; name: string; prefix: string; created_at: string; last_used_at: string | null }
 export interface McpTokenMade extends McpToken { token: string }

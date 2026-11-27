@@ -45,6 +45,7 @@ from lore.inference import key_scope
 from lore.inference.key_scope import gemini_api_key
 from lore.inference.providers import factory as providers
 from lore.orchestrator import jobs
+from lore.bookdist.provider import source_chapter, source_evidence
 from lore.orchestrator.concurrency import bounded_fetch, llm_concurrency
 from lore.orchestrator.gemini_budget import recorder_for
 from lore.orchestrator.pipeline import JobCtl, QuotaStop, StageContext
@@ -580,10 +581,11 @@ class BeatsStage:
                 title, part.chapter, part.index, part.count,
                 part.entities, part.chunks)
             try:
-                answer = await client.generate_json(
-                    prompt, beats_build.BeatsAnswer,
-                    exhausted_hint="Continue the job when a daily"
-                                   " budget resets.")
+                with source_chapter(part.chunks):
+                    answer = await client.generate_json(
+                        prompt, beats_build.BeatsAnswer,
+                        exhausted_hint="Continue the job when a daily"
+                                       " budget resets.")
             except GeminiOutputError as exc:
                 return exc
             beats_build.write_cached(self._cache(ctx, part), part.chunks, answer)
@@ -817,11 +819,12 @@ class CodexStage:
             if client is None:
                 client = self._client_factory(ctx.config)
             try:
-                answer = await client.generate_json(
-                    codex_build.render_prompt(item.entity, item.evidence),
-                    codex_build.CodexAnswer,
-                    exhausted_hint="Continue the job when a daily"
-                                   " budget resets.")
+                with source_evidence(item.evidence.passages):
+                    answer = await client.generate_json(
+                        codex_build.render_prompt(item.entity, item.evidence),
+                        codex_build.CodexAnswer,
+                        exhausted_hint="Continue the job when a daily"
+                                       " budget resets.")
             except GeminiOutputError as exc:
                 return exc
             codex_build.write_cached(self._cache(ctx, item), item.evidence_hash, answer)

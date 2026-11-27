@@ -797,7 +797,10 @@ async def ask_synonyms(client, questions: Sequence[SynonymQuestion], *,
     answers: dict[str, str] = {}
     for start in range(0, len(questions), max_batch):
         batch = list(questions[start:start + max_batch])
-        answers.update(parse_synonym_answers(batch, await client.generate(synonym_prompt(batch))))
+        from lore.bookdist.provider import source_questions
+        with source_questions(batch):
+            raw = await client.generate(synonym_prompt(batch))
+        answers.update(parse_synonym_answers(batch, raw))
     return answers
 
 

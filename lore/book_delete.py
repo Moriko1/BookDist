@@ -129,6 +129,8 @@ def _delete_locked(config: LoreConfig, book_id: str, moment: datetime,
 
         kuzu = KuzuStore(config.kuzu_dir / "graph")
         try:
+            from lore.bookdist.tasks import forget_book
+            forget_book(config, book_id)
             touched = sorted(r[0] for r in kuzu.execute(
                 "MATCH (e:Entity) WHERE list_contains(e.books, $book) RETURN e.id",
                 {"book": book_id}))

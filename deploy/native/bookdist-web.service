@@ -1,0 +1,18 @@
+[Unit]
+Description=BookDist LORE web and MCP server
+Requires=bookdist-migrate.service
+After=network.target bookdist-migrate.service
+
+[Service]
+User=bookdist
+Group=bookdist
+EnvironmentFile=/etc/bookdist/bookdist.env
+WorkingDirectory=/opt/bookdist/current
+ExecStart=/opt/bookdist/current/.venv/bin/lore ui --host ${BOOKDIST_BIND} --port ${BOOKDIST_PORT}
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

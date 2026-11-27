@@ -203,7 +203,8 @@ export const api = {
   // Multi mode: the hosted endpoint's address, and the user's MCP access tokens (session only; shown once when made).
   mcpHosted: () => getJson<McpHosted>("/api/mcp", true),
   mcpTokens: () => getJson<{ tokens: McpToken[]; max_tokens: number }>("/api/me/mcp-tokens", true),
-  createMcpToken: (name: string) => sendJson<McpTokenMade>("POST", "/api/me/mcp-tokens", { name }, true),
+  createMcpToken: (name: string, writer = false) => sendJson<McpTokenMade>("POST", "/api/me/mcp-tokens",
+    writer ? { name, purpose: "bookdist_writer" } : { name }, true),
   revokeMcpToken: (id: string) => sendJson<{ revoked: true }>("DELETE", `/api/me/mcp-tokens/${encodeURIComponent(id)}`, undefined, true),
   // Apps connected through OAuth (claude.ai custom connectors and the like); disconnecting ends every token they hold.
   mcpConnections: () => getJson<{ connections: McpConnection[] }>("/api/me/mcp-connections", true),

@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from typing import Protocol
 
 from lore import library_lock
+from lore.bookdist.provider import WaitingForCodex
+from lore.bookdist.tasks import WAITING
 from lore.config import LoreConfig
 from lore.graph.artifacts import DamagedUnitsError
 from lore.inference import key_scope
@@ -281,6 +283,9 @@ def _run_stages(conn: sqlite3.Connection, config: LoreConfig, book_id: str,
             jobs.stop_key(conn, book_id, str(stop), now=clock())
             return jobs.get_job(conn, book_id)
         except Exception as exc:  # noqa: BLE001 - sorted below
+            if caused_by(exc, WaitingForCodex):
+                jobs.stop_switch(conn, book_id, WAITING, now=clock())
+                return jobs.get_job(conn, book_id)
             if caused_by(exc, DamagedUnitsError) and stage.name != "extract":
                 # The damaged units are already demoted to `failed`.
                 at = next((i for i, s in enumerate(stages) if s.name == "extract"), None)

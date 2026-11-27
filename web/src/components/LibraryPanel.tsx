@@ -20,7 +20,9 @@ function Row({ book, now, busy, processing = false, error, focus = false, onGo, 
     <button className="tbtn" type="button" disabled={disabled || busy} aria-label={LIBRARY.action(verb, book.title)} onClick={onGo}>{verb}</button>
   );
   let body: React.ReactNode;
-  if (job?.state === "running" && job.total <= 1) {
+  if (job?.stopped_reason === "Waiting for Codex" && job.state !== "done" && job.state !== "running") {
+    body = <span className="lib-state" role="status">Waiting for Codex</span>;
+  } else if (job?.state === "running" && job.total <= 1) {
     // No real count (a one-step stage, or a load that hasn't counted its mentions yet): an indeterminate bar, never a
     // frozen 0 / 1. Reduce-motion stops the animation (theme.css).
     body = (<>

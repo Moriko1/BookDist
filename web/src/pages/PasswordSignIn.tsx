@@ -18,7 +18,11 @@ export function PasswordSignIn() {
     setBusy(true);
     const r = await selfhostApi.signIn(email.trim(), password);
     setBusy(false);
-    if (!isError(r)) { nav.to(r.redirect || "/app"); return; }
+    if (!isError(r)) {
+      const passage = new URLSearchParams(window.location.search).get("passage");
+      nav.to(passage ? "/app?" + new URLSearchParams({ passage }) : r.redirect || "/app");
+      return;
+    }
     setPassword("");
     setProblem(r.error.code === "rate_limited" ? SELFHOST.rateLimited
       : r.error.code === "invalid_credentials" || r.error.code === "http_401" ? SELFHOST.invalid : SELFHOST.failed);

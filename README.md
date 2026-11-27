@@ -1,3 +1,9 @@
+# BookDist
+
+BookDist is Spooky’s downstream of [LORE](https://github.com/Jatin-Roopchandani/LORE). It lets a Codex chat process EPUBs and PDFs, resume unfinished work, and answer questions with links to the passages. LORE stores the books, graph, and search index on the server. BookDist can supply evidence to independently managed wikis.
+
+See the [BookDist deployment and development guide](docs/bookdist.md) for the native Linux services and upstream update workflow.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lore-lockup-dark.svg">

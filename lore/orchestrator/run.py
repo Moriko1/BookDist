@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from lore.config import KAGGLE_REMOVED, LoreConfig
 from lore.extract.runner import ExtractionHalted
+from lore.bookdist.provider import WaitingForCodex
 from lore.graph.artifacts import completed_units_with_problems, demote_units
 from lore.ingest.registry import chunks_for_book
 from lore.orchestrator.local import QuotaHalted
@@ -125,6 +126,9 @@ def _run_unit_here(
     set_unit_state(conn, unit.book_id, unit.unit_id, "dispatched")
     try:
         summary = execute()
+    except WaitingForCodex:
+        set_unit_state(conn, unit.book_id, unit.unit_id, "queued")
+        raise
     except Exception as exc:
         set_unit_state(conn, unit.book_id, unit.unit_id, "failed", error=str(exc)[:4000])
         if on_event is not None:

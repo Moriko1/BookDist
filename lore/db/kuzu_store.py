@@ -1,6 +1,7 @@
 """Embedded Kuzu graph store — SPEC.md §6 schema, applied idempotently."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import kuzu
@@ -30,6 +31,12 @@ _SCHEMA: list[str] = [
 
 class KuzuStore:
     def __init__(self, path: Path, *, read_only: bool = False) -> None:
+        options = {}
+        if raw := os.environ.get("LORE_KUZU_BUFFER_POOL_MIB"):
+            mib = int(raw)
+            if mib <= 0:
+                raise ValueError("LORE_KUZU_BUFFER_POOL_MIB must be positive")
+            options["buffer_pool_size"] = mib * 1024 * 1024
         if read_only:
             # For readers such as `lore ask`: no directory, no schema, no
             # migration, and Kuzu itself refuses any write. Opening a path
@@ -46,11 +53,11 @@ class KuzuStore:
             # this bound: none). 1 TiB is still far beyond any library this
             # project builds. Writable opens keep Kuzu's default.
             self._db = kuzu.Database(str(path), read_only=True,
-                                     max_db_size=READ_ONLY_MAX_DB_SIZE)
+                                     max_db_size=READ_ONLY_MAX_DB_SIZE, **options)
             self._conn = kuzu.Connection(self._db)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = kuzu.Database(str(path))
+        self._db = kuzu.Database(str(path), **options)
         self._conn = kuzu.Connection(self._db)
         existing = self.table_names()
         for ddl in _SCHEMA:

@@ -14,6 +14,12 @@ dist/
 .env
 kaggle.json
 
+# BookDist machine-local deployment, Codex client settings and operations records
+/.local/
+/.codex/config.toml
+/AGENTS.md
+/HANDOFF.md
+
 # editors / os
 .vscode/
 .idea/

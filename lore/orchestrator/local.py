@@ -307,7 +307,9 @@ async def run_unit_gemini(
     async def extract_one(chunk) -> None:
         nonlocal done
         generator = GeminiExtractionProvider(client, before_request)
-        one = await extract_chunks([ChunkInput(chunk.id, chunk.text)], generator)
+        from lore.bookdist.provider import source_chunk
+        with source_chunk(chunk):
+            one = await extract_chunks([ChunkInput(chunk.id, chunk.text)], generator)
         # No await from here on: a cancellation can never leave half a part.
         _write_part(folder, chunk.id, one, generator.answered_by)
         # Read back, so a fresh chunk and a resumed one assemble identically.

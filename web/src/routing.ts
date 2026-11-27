@@ -6,6 +6,9 @@ export type Page = "app" | "home" | "signin" | "verify" | "waitlist" | "admin" |
 export const isMulti = (doc: Document = document) =>
   doc.querySelector('meta[name="lore-multi"]')?.getAttribute("content") === "1";
 
+export const isBookDist = (doc: Document = document) =>
+  doc.querySelector('meta[name="bookdist-processing"]')?.getAttribute("content") === "codex";
+
 // Self-host mode (LORE_SELFHOST) adds <meta name="lore-selfhost" content="1">: password sign-in and first-run setup.
 // (The pre-render runs without a document: never self-hosted there.)
 export const isSelfhost = (doc: Document | undefined = typeof document === "undefined" ? undefined : document) =>

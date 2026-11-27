@@ -45,6 +45,7 @@ function Hosted() {
   const [tokens, setTokens] = useState<McpToken[] | null>(null);
   const [max, setMax] = useState(10);
   const [name, setName] = useState("");
+  const [writer, setWriter] = useState(false);
   const [busy, setBusy] = useState(false);
   const [made, setMade] = useState<McpTokenMade | null>(null);
   const [problem, setProblem] = useState("");
@@ -60,10 +61,10 @@ function Hosted() {
     e.preventDefault();
     if (!name.trim()) { setProblem(SETTINGS.mcpTokenNameNeeded); return; }
     setBusy(true); setProblem("");
-    const r = await api.createMcpToken(name.trim());
+    const r = await api.createMcpToken(name.trim(), writer);
     setBusy(false);
     if (isError(r)) { setProblem(r.error.code === "too_many_tokens" ? SETTINGS.mcpTokenMax(max) : SETTINGS.mcpTokenFailed); return; }
-    setMade(r); setName("");
+    setMade(r); setName(""); setWriter(false);
     load();
   };
   const revoke = async (id: string) => {
@@ -74,7 +75,8 @@ function Hosted() {
     load();
   };
   const full = tokens !== null && tokens.length >= max;
-  const snips = info ? hostedSnippets(info.mcp_url, made?.token ?? SETTINGS.mcpTokenPlaceholder) : null;
+  const readerToken = made?.token.startsWith("lore_") ? made.token : SETTINGS.mcpTokenPlaceholder;
+  const snips = info ? hostedSnippets(info.mcp_url, readerToken) : null;
   return (<>
     <p className="set-lead-text">{SETTINGS.mcpWhatHosted}</p>
     {!info ? <p className="hint">{SETTINGS.mcpLoading}</p> : (
@@ -94,8 +96,14 @@ function Hosted() {
     {info?.oauth && <Connections />}
     <section className="set-section" aria-labelledby="set-mcp-tokens">
       <h4 id="set-mcp-tokens">{SETTINGS.mcpTokens}</h4>
-      <p className="hint">{SETTINGS.mcpTokensHint}</p>
+      <p className="hint">{info?.bookdist_writer
+        ? "Create a token for each client. The default token grants read access to your library. A BookDist writer can import books and process tasks."
+        : SETTINGS.mcpTokensHint}</p>
       <form className="mcp-new" onSubmit={create}>
+        {info?.bookdist_writer && <label className="set-label">
+          <input type="checkbox" checked={writer} disabled={full || busy} onChange={(e) => setWriter(e.target.checked)} />
+          Allow BookDist to import books and process tasks for my library
+        </label>}
         <label className="set-label" htmlFor="mcp-token-name">{SETTINGS.mcpTokenName}</label>
         <div className="key-actions">
           <input id="mcp-token-name" type="text" autoComplete="off" maxLength={100} value={name} disabled={full}
@@ -115,7 +123,7 @@ function Hosted() {
         <ul className="set-list mcp-tokens">
           {tokens.map((t) => (
             <li key={t.id}>
-              <span className="set-row-main">{t.name}</span>
+              <span className="set-row-main">{t.name}{t.prefix.startsWith("bdw_") && " · BookDist writer"}</span>
               <code className="mcp-prefix">{SETTINGS.mcpTokenPrefix(t.prefix)}</code>
               <span className="hint">{SETTINGS.mcpTokenWhen(ago(t.created_at), t.last_used_at ? ago(t.last_used_at) : null)}</span>
               <button className="tbtn" type="button" aria-label={SETTINGS.mcpTokenRevokeLabel(t.name)} onClick={() => revoke(t.id)}>

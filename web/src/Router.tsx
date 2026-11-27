@@ -9,10 +9,11 @@ import { Setup } from "./pages/Setup";
 import { SignIn } from "./pages/SignIn";
 import { Waitlist } from "./pages/Waitlist";
 import { AUTH } from "./messages";
-import { isMulti, isSelfhost, pageFor } from "./routing";
+import { isBookDist, isMulti, isSelfhost, pageFor } from "./routing";
 
 // The reading app (and its graph library) is loaded only for /app, so the sign-in and public pages stay small.
 const App = lazy(() => import("./App"));
+const Passage = lazy(() => import("./pages/Passage"));
 // The homepage, privacy and terms share a chunk of their own, with their CSS and the two extra font weights.
 const Home = lazy(() => import("./pages/home/Home"));
 const Legal = lazy(() => import("./pages/home/Legal"));
@@ -22,7 +23,10 @@ const Blog = lazy(() => import("./pages/blog/Blog"));
 export default function Router({ pathname = window.location.pathname, multi = isMulti(), selfhost = isSelfhost() }:
   { pathname?: string; multi?: boolean; selfhost?: boolean }) {
   switch (pageFor(pathname, multi)) {
-    case "app": return <Suspense fallback={null}><App /></Suspense>;
+    case "app": {
+      const passage = isBookDist() && new URLSearchParams(window.location.search).get("passage");
+      return <Suspense fallback={null}>{passage ? <Passage chunkId={passage} /> : <App />}</Suspense>;
+    }
     case "home": return <Suspense fallback={null}><Home /></Suspense>;
     // Self-host mode: email and password, the first-run admin, and the admin's set-password links.
     case "signin": return selfhost ? <PasswordSignIn /> : <SignIn />;

@@ -44,6 +44,8 @@ from lore.orchestrator import jobs, runner
 from lore.orchestrator.jobs import JobRefused
 from lore.orchestrator.move import prepare_move
 from lore.inference.gemini import CREDIT_MESSAGE
+from lore.bookdist import tasks as codex_tasks
+from lore.bookdist.provider import processing_job
 from lore.orchestrator.pipeline import SWITCH_REASON, KeyStop
 from lore.tenancy import config_for
 from lore.worlds import get_world
@@ -273,6 +275,10 @@ class Worker:
 
     def _scope(self, user_id: str) -> KeyScope | Outcome:
         """This user's key, bound for the job; or the pause when there is none."""
+        if codex_tasks.enabled():
+            # A non-secret marker satisfies the existing provider availability
+            # checks. The adapter uses just this job's account and book.
+            return KeyScope(user_id, "external-work", provider=codex_tasks.PROVIDER, model="Codex")
         if self.keys is None:
             return KeyScope(user_id, None)
         from lore.central.keys import KeyDecryptError
@@ -345,6 +351,11 @@ class Worker:
         """Prepare the user's `book_jobs` row, run the stages. Returns the
         central outcome, whether it failed or paused, and the reason."""
         config = config_for(self.base, job.user_id)  # validates the id
+        if codex_tasks.enabled() and codex_tasks.waiting(config, job.id):
+            # Submission clears the deadline. One slow recovery poll covers
+            # a process lost after committing the answer but before waking us.
+            return Outcome(codex_tasks.WAITING, requeue=True,
+                           not_before=self._clock() + timedelta(minutes=1))
         scope = self._scope(job.user_id)
         if isinstance(scope, Outcome):
             return scope  # nothing touched: the book row is as it was
@@ -387,7 +398,7 @@ class Worker:
             return [KeyGuard(stage, scope) for stage in stages]
 
         try:
-            with key_scope.bound(scope):  # every client in the stages: this user's key
+            with key_scope.bound(scope), processing_job(job.id, job.book_id):
                 result = runner.run_claimed(
                     config, job.book_id, move_world, self._clock,
                     make_stages=lambda cfg: guarded(self._make_stages(cfg)),
@@ -405,6 +416,9 @@ class Worker:
             if current is not None and jobs.is_fresh(current, self._clock()):
                 return self._busy(current)
             return Outcome(SKIPPED, error="another runner holds this book")
+        if result.state == jobs.IDLE and result.stopped_reason == codex_tasks.WAITING:
+            return Outcome(codex_tasks.WAITING, requeue=True,
+                           not_before=self._clock() + timedelta(seconds=3))
         if result.state == jobs.IDLE and result.stopped_reason == SWITCH_REASON:
             return self._after_switch(job, config, result)
         if result.state == jobs.WAITING_KEY and result.stopped_reason == CREDIT_MESSAGE:
