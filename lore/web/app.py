@@ -405,8 +405,8 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
     selfhost = selfhost_enabled() if selfhost is None else selfhost
     multi = multi_user_enabled() if multi_user is None else multi_user
     multi = multi or selfhost
-    from lore.bookdist.tasks import enabled as bookdist_enabled
-    bookdist = selfhost and bookdist_enabled()
+    from lore.bookdist import tasks as bookdist_tasks
+    bookdist = selfhost and bookdist_tasks.enabled()
     auth_ctx = None
     if multi and config.llm.provider == "openai_compatible":
         # Local mode only: a server-side base URL steered by users is SSRF.
@@ -559,13 +559,20 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
         return None if missing is None else JSONResponse(missing, status_code=409)
 
     def enqueue(user: CurrentUser, book_id: str, kind: str,
-                payload: dict | None = None):
+                payload: dict | None = None, *, retry_config: LoreConfig | None = None):
         """Queue the job centrally: (job, created). created is False when the
         book already has a live job, which is returned instead."""
         if sessions[0] is None:  # built on first use: local mode never needs it
             sessions[0] = make_session_factory(make_engine(database_url(base)))
         with sessions[0]() as session:
             try:
+                if bookdist and kind == KIND_PROCESS:
+                    payload = {**(payload or {}), "processing": bookdist_tasks.PROVIDER}
+                    if retry_config is not None:
+                        work_job = bookdist_tasks.latest_work_job(retry_config, book_id)
+                        resumed = queue.retry_failed_codex(session, user.id, book_id, work_job)
+                        if resumed is not None:
+                            return resumed, False
                 return queue.enqueue(session, user.id, book_id, kind, payload)
             except queue.UnknownUser:
                 raise HTTPException(401, "unknown user") from None
@@ -805,7 +812,8 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
                 if multi:  # the worker picks the stage and any move up from the row
                     if (refused := needs_key(user)) is not None:
                         return refused
-                    queued, _ = enqueue(user, book_id, KIND_PROCESS)
+                    retry_config = config if job is not None and job.state == jobs.FAILED else None
+                    queued, _ = enqueue(user, book_id, KIND_PROCESS, retry_config=retry_config)
                     if queued.kind != KIND_PROCESS:
                         return _api_error(409, "busy",
                                           "a move is already queued for this book")

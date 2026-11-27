@@ -20,6 +20,7 @@ _TRUNCATION_HINT_CHARS = MAX_OUTPUT_TOKENS * _CHARS_PER_TOKEN
 class OllamaProvider:
     def __init__(self, config: OllamaConfig, *, timeout: float = 120.0) -> None:
         self._model = config.model
+        self._embedding_threads = config.embedding_threads
         self._client = httpx.AsyncClient(base_url=config.host, timeout=timeout)
 
     async def generate(
@@ -58,9 +59,10 @@ class OllamaProvider:
             raise ProviderOutputError(message, raw_output=content) from exc
 
     async def embed(self, texts: list[str], model: str) -> list[list[float]]:
-        response = await self._client.post(
-            "/api/embed", json={"model": model, "input": texts}
-        )
+        body = {"model": model, "input": texts}
+        if self._embedding_threads is not None:
+            body["options"] = {"num_thread": self._embedding_threads}
+        response = await self._client.post("/api/embed", json=body)
         response.raise_for_status()
         return response.json()["embeddings"]
 

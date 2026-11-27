@@ -13,6 +13,8 @@ extraction_provider = "gemini"
 [lore.ollama]
 host = "http://localhost:11434"
 model = "qwen2.5:3b-instruct-q4_K_M"
+# On a CPU-limited host, set this to the number of CPUs assigned to Ollama.
+# embedding_threads = 4
 
 [lore.extraction]
 embed_model_ollama = "nomic-embed-text"

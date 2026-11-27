@@ -14,13 +14,30 @@ class Answer(BaseModel):
     city: str
 
 
-def _provider_with(handler) -> OllamaProvider:
+def _provider_with(handler, config=None) -> OllamaProvider:
     transport = httpx.MockTransport(handler)
-    provider = OllamaProvider(OllamaConfig())
+    provider = OllamaProvider(config or OllamaConfig())
     provider._client = httpx.AsyncClient(
         transport=transport, base_url=provider._client.base_url
     )
     return provider
+
+
+@pytest.mark.parametrize("threads", [None, 4])
+async def test_embeddings_use_configured_cpu_count(threads):
+    def handler(request):
+        expected = {"model": "nomic-embed-text", "input": ["first", "second"]}
+        if threads is not None:
+            expected["options"] = {"num_thread": threads}
+        assert request.url.path == "/api/embed"
+        assert json.loads(request.content) == expected
+        return httpx.Response(200, json={"embeddings": [[1.0], [2.0]]})
+
+    provider = _provider_with(handler, OllamaConfig(embedding_threads=threads))
+    try:
+        assert await provider.embed(["first", "second"], "nomic-embed-text") == [[1.0], [2.0]]
+    finally:
+        await provider.aclose()
 
 
 @pytest.mark.asyncio

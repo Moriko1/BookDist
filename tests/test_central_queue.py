@@ -1,5 +1,6 @@
 """The job queue: enqueue, claim, heartbeat, finish, stale requeue."""
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -52,6 +53,45 @@ def test_enqueue_refuses_unknown_users_and_kinds(session):
         queue.enqueue(session, "mallory", "b1", "process")
     with pytest.raises(ValueError):
         queue.enqueue(session, "alice", "b1", "format-disk")
+
+
+def test_codex_retries_racing_keep_one_job_and_one_claim(env):
+    sessions, _ = env
+    with sessions() as db:
+        original = queue.enqueue(db, "alice", "b1", "process", {"processing": "codex"})[0].id
+        assert queue.claim_next(db, "w1").id == original
+        assert queue.finish(db, original, "w1", outcome="failed", failed=True)
+    together = threading.Barrier(4)
+    def retry(_):
+        with sessions() as db:
+            together.wait(timeout=10)
+            row = queue.retry_failed_codex(db, "alice", "b1", None)
+            return (row or queue.enqueue(db, "alice", "b1", "process")[0]).id
+    with ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(retry, range(4))) == [original] * 4
+    with sessions() as db:
+        assert db.scalars(sa.select(Job.id)).all() == [original]
+        assert queue.claim_next(db, "w2").id == original
+        assert queue.claim_next(db, "w3") is None
+
+
+@pytest.mark.parametrize("kind,outcome,provider", [
+    ("move", "failed", "codex"), ("process", "book_deleted", "codex"),
+    ("process", "abandoned", "codex"), ("process", "done", "codex"),
+    ("process", "failed", "other"), ("process", "failed", None)])
+def test_codex_retry_never_revives_unrelated_history(session, kind, outcome, provider):
+    old = queue.enqueue(session, "alice", "b1", "process", {"processing": "codex"})[0].id
+    assert queue.claim_next(session, "w1").id == old
+    assert queue.finish(session, old, "w1", outcome="failed", failed=True)
+    latest = queue.enqueue(session, "alice", "b1", kind, {"processing": provider})[0].id
+    assert queue.claim_next(session, "w1").id == latest
+    assert queue.finish(session, latest, "w1", outcome=outcome, failed=outcome != "done")
+    # Old work cannot identify the newer run. An explicit other provider also wins over a work ID.
+    evidence = latest if provider == "other" else old
+    assert queue.retry_failed_codex(session, "alice", "b1", evidence) is None
+    assert queue.retry_failed_codex(session, "bob", "b1", old) is None
+    assert queue.retry_failed_codex(session, "alice", "b2", old) is None
+    assert session.get(Job, old).state == "failed"
 
 
 def test_claim_takes_the_oldest_and_stamps_it(session):

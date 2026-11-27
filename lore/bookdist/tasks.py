@@ -244,6 +244,14 @@ def waiting(config, job_id):
                           (job_id,)).fetchone() is not None
 
 
+def latest_work_job(config, book_id: str) -> int | None:
+    """Identify an existing Codex job created before process jobs recorded their provider."""
+    if not _path(config).is_file():
+        return None
+    with _transaction(config) as db:
+        return db.execute("SELECT MAX(job_id) FROM work WHERE book_id=?", (book_id,)).fetchone()[0]
+
+
 def forget_book(config, book_id):
     if _path(config).is_file():
         with _transaction(config) as db:

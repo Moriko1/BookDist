@@ -16,6 +16,7 @@ from lore.inference.gemini import DEFAULT_MODELS, LITE_MODELS
 class OllamaConfig(BaseModel):
     host: str = "http://localhost:11434"
     model: str = "qwen2.5:3b-instruct-q4_K_M"
+    embedding_threads: int | None = Field(default=None, gt=0)
 
 
 # The extraction tier that ran on Kaggle's free GPUs was removed. An old
