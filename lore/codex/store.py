@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable, Protocol, Sequence
+from uuid import uuid4
 
 # "identity" (who or what the entity is: occupation, status or position, its
 # tie to the main cast, what it is in the story) is first in stored order.
@@ -73,6 +76,58 @@ def _batches(items: Sequence[str], size: int = 500):
         yield list(items[start:start + size])
 
 
+# A synchronous store callback may perform several Lance writes. Each real
+# publication registers its scoped inverse, even when the callback returns None.
+vector_undos: ContextVar[list[Callable[[], None]] | None] = ContextVar(
+    "codex_vector_undos", default=None)
+
+
+@contextmanager
+def _commit_vectors(conn: sqlite3.Connection):
+    undo: list[Callable[[], None]] = []
+    version = conn.execute("PRAGMA data_version").fetchone()[0]
+    token = vector_undos.set(undo)
+    witness = None
+    try:
+        try:
+            yield
+            if undo:
+                # This one connection-local row commits or rolls back with the
+                # profile. It distinguishes a lost acknowledgement from rollback
+                # without touching the library schema or another connection.
+                conn.execute("CREATE TEMP TABLE IF NOT EXISTS codex_vector_commit "
+                             "(id INTEGER PRIMARY KEY, witness BLOB NOT NULL)")
+                witness = uuid4().bytes
+                conn.execute("INSERT OR REPLACE INTO temp.codex_vector_commit VALUES (1, ?)",
+                             (witness,))
+            try:
+                conn.commit()
+            except sqlite3.OperationalError as exc:
+                code = (getattr(exc, "sqlite_errorcode", 0) or 0) & 0xff
+                if not conn.in_transaction or code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                # A failed busy COMMIT leaves the very same transaction open.
+                conn.commit()
+        finally:
+            vector_undos.reset(token)
+    except BaseException:
+        if undo and not conn.in_transaction:
+            has_witness = conn.execute("SELECT 1 FROM temp.sqlite_master "
+                                       "WHERE type='table' AND name='codex_vector_commit'").fetchone()
+            if witness is not None and has_witness and conn.execute(
+                    "SELECT 1 FROM temp.codex_vector_commit WHERE id=1 AND witness=?",
+                    (witness,)).fetchone():
+                return  # SQLite actually committed; the published vectors belong to it.
+            # Some SQLite I/O failures roll back automatically. Do not reverse
+            # another writer's work if it used the interval to commit.
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("PRAGMA data_version").fetchone()[0] != version:
+                raise RuntimeError("SQLite writer changed during codex vector recovery")
+        for restore in reversed(undo):
+            restore()
+        raise
+
+
 def save_entry(
     conn: sqlite3.Connection, entry: CodexEntry, *,
     sync_vectors: Callable[[list[str], list[str]], None] | None = None,
@@ -114,7 +169,8 @@ def save_entry(
                 (sid, entry.entity_id, entry.world_id, s.aspect, position,
                  s.text, s.quote, s.chunk_id))
         if sync_vectors is not None:
-            sync_vectors(ids, sorted(old_ids.difference(ids)))
+            with _commit_vectors(conn):
+                sync_vectors(ids, sorted(old_ids.difference(ids)))
     return ids
 
 
@@ -156,7 +212,8 @@ def delete_entities(
             conn.execute(f"DELETE FROM codex_entries WHERE entity_id IN ({marks})",
                          batch)
         if gone and delete_vectors is not None:
-            delete_vectors(gone)
+            with _commit_vectors(conn):
+                delete_vectors(gone)
     return gone
 
 

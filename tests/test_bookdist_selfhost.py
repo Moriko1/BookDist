@@ -116,6 +116,8 @@ def test_continue_failed_process_keeps_the_codex_job_and_work(tmp_path, monkeypa
         from tests.auth_fixtures import give_key
         give_key(sessions, "alice")
     if mode == "guarded":
+        naive = failed.finished_at.replace(tzinfo=None).isoformat(sep=" ")
+        assert client.post(route, json={**expected, "expected_finished_at": naive}).status_code == 422
         for stale in ({"expected_job_id": original + 1}, {"expected_attempts": 2},
                       {"expected_finished_at": NOW.isoformat()}):
             refused = client.post(route, json={**expected, **stale})

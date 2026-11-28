@@ -893,9 +893,8 @@ class CodexStage:
                                     for sid, vector in zip(ids, vectors, strict=True)]
                             lance.upsert_codex(rows, removed=removed)
 
-                        # The answer is already cached. If SQLite cannot commit
-                        # after Lance, the old profile stays stale and a retry
-                        # reapplies the cached answer and its deterministic ids.
+                        # Store publishes the vectors under its SQLite writer
+                        # lock and restores their preimages if COMMIT fails.
                         codex_store.save_entry(ctx.conn, entry, sync_vectors=sync_vectors)
                     else:
                         codex_store.delete_entities(ctx.conn, [entity.id],

@@ -30,7 +30,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import sessionmaker
 
 from lore.auth.csrf import csrf_guard
@@ -92,7 +92,7 @@ class ContinueBody(BaseModel):
 
     expected_job_id: int = Field(gt=0, strict=True)
     expected_attempts: int = Field(gt=0, strict=True)
-    expected_finished_at: datetime
+    expected_finished_at: AwareDatetime
 
 
 class MoveBody(BaseModel):

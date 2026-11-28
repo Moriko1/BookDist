@@ -592,12 +592,11 @@ def test_failed_vector_replacement_resumes_from_durable_cache(env, fault) -> Non
     assert run_book(conn, config, BOOK, [stage]).state == jobs.FAILED
     assert store.entries_for(conn, ["e1"])[0].statements == old.statements
     assert store.summary_for(conn, "e1").prompt_hash == "stale"
-    if fault == "wrong_dimension":
-        assert snapshot() == before
-    else:
-        assert snapshot()[0] == before[0] + 1
-        # This connection owns the temporary failure trigger. A fresh connection
-        # below also demonstrates recovery from persistent SQL/cache/Lance data.
+    version, vectors = snapshot()
+    assert vectors == before[1]
+    # Invalid input publishes nothing. A rejected SQL commit publishes a
+    # scoped compensating merge before the caller even sees the failed job.
+    assert version == before[0] + (2 if fault == "sqlite_commit" else 0)
     assert client.calls == 0
 
     reopened = open_db(config.sqlite_path)

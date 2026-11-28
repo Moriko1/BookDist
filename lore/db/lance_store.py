@@ -8,6 +8,8 @@ import lancedb
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from lore.codex.store import vector_undos
+
 EMBED_DIM = 768
 
 _CHUNKS_SCHEMA = pa.schema([
@@ -240,24 +242,61 @@ class LanceStore:
             raise ValueError("codex vector ids must be nonempty strings")
         if len(set(ids)) != len(ids) or set(ids).intersection(removed):
             raise ValueError("codex vector ids must be unique and disjoint from removals")
-        if not rows:
-            self.delete_codex(list(removed))
+        if not rows and not removed:
             return
         batch = pa.Table.from_pylist(rows, schema=_CODEX_SCHEMA)
-        vectors = batch.column("vector").combine_chunks()
-        if (vectors.null_count or vectors.values.null_count
-                or not pc.all(pc.is_finite(vectors.values)).as_py()):
-            raise ValueError("codex vectors must contain finite coordinates")
-        merge = (self._db.open_table("codex").merge_insert("id")
-                 .when_matched_update_all().when_not_matched_insert_all())
-        if removed:
-            merge = merge.when_not_matched_by_source_delete(f"id IN ({_quoted(removed)})")
-        merge.execute(batch)
+        if rows:
+            vectors = batch.column("vector").combine_chunks()
+            if (vectors.null_count or vectors.values.null_count
+                    or not pc.all(pc.is_finite(vectors.values)).as_py()):
+                raise ValueError("codex vectors must contain finite coordinates")
+        affected = set(ids).union(removed)
+        undo = vector_undos.get()
+        if undo is not None:
+            before = self._codex_rows(affected)
+            before_ids = set(before.column("id").to_pylist())
+            if len(before_ids) != before.num_rows:
+                raise ValueError("duplicate stored codex vector id")
+            expected = batch.sort_by("id")
+
+            def restore():
+                # Reopen at the latest Lance version. Unrelated profile writes
+                # are harmless; never revert changes to the same ids by others.
+                observed = self._codex_rows(affected)
+                if observed.equals(before):
+                    return
+                if not observed.equals(expected):
+                    raise RuntimeError("codex vector rows changed during recovery")
+                try:
+                    self._merge_codex_rows(before, sorted(affected - before_ids))
+                except Exception:
+                    if not self._codex_rows(affected).equals(before):
+                        raise
+                    return
+                if not self._codex_rows(affected).equals(before):
+                    raise RuntimeError("codex vector restoration could not be verified")
+
+            # A write may commit but lose its acknowledgement. The inverse
+            # inspects actual rows, so it is safe to register before publishing.
+            undo.append(restore)
+        self._merge_codex_rows(batch, removed)
+
+    def _merge_codex_rows(self, batch: pa.Table, removed: Sequence[str]) -> None:
+        table = self._db.open_table("codex")
+        if batch.num_rows:
+            merge = table.merge_insert("id").when_matched_update_all().when_not_matched_insert_all()
+            if removed:
+                merge = merge.when_not_matched_by_source_delete(f"id IN ({_quoted(removed)})")
+            merge.execute(batch)
+        elif removed:
+            table.delete(f"id IN ({_quoted(removed)})")
+
+    def _codex_rows(self, ids: set[str]) -> pa.Table:
+        return (self._db.open_table("codex").search().where(f"id IN ({_quoted(ids)})")
+                .limit(None).to_arrow().select(_CODEX_SCHEMA.names).sort_by("id"))
 
     def delete_codex(self, statement_ids: list[str]) -> None:
-        if statement_ids:
-            self._db.open_table("codex").delete(
-                f"id IN ({_quoted(statement_ids)})")
+        self.upsert_codex([], removed=statement_ids)
 
     def search_codex(
         self, vector: list[float], statement_ids: list[str], k: int
