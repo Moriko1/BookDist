@@ -129,3 +129,15 @@ def test_book_filter_lease_replay_and_wake_after_result_commit(tmp_path):
         "status": "already_accepted"}
     assert wake == [(2, "b")]
     assert tasks.status(cfg, book_id="a")["leased"] == 1
+
+
+def test_claim_can_target_the_original_job_for_a_book(tmp_path):
+    cfg = LoreConfig(data_dir=tmp_path)
+    tasks.request(cfg, 1, "book", "adjudicate", "Original?", None)
+    tasks.request(cfg, 2, "book", "adjudicate", "Successor?", None)
+    tasks.request(cfg, 3, "other", "adjudicate", "Another book?", None)
+    assert tasks.claim(cfg, client_id="same", book_id="book", job_id=3) == {"task": None}
+    second = tasks.claim(cfg, client_id="same", book_id="book", job_id=2)["task"]
+    first = tasks.claim(cfg, client_id="same", book_id="book", job_id=1)["task"]
+    assert (first["prompt"], second["prompt"]) == ("Original?", "Successor?")
+    assert first["id"] != second["id"]

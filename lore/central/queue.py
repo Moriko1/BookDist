@@ -47,7 +47,10 @@ class UnknownUser(LookupError):
     """No central `users` row for this id."""
 
 
-def retry_failed_codex(session: Session, user_id: str, book_id: str, work_job_id: int | None) -> Job | None:
+def retry_failed_codex(
+    session: Session, user_id: str, book_id: str, work_job_id: int | None, *,
+    expected: tuple[int, int, datetime] | None = None,
+) -> Job | None:
     """Resume only the most recent process failure belonging to this book's Codex run."""
     history = aliased(Job)
     latest = sa.select(sa.func.max(history.id)).where(
@@ -56,17 +59,20 @@ def retry_failed_codex(session: Session, user_id: str, book_id: str, work_job_id
     codex = provider == "codex"
     if work_job_id is not None:
         codex = sa.or_(codex, sa.and_(provider.is_(None), Job.id == work_job_id))
+    matches = [Job.id == latest, Job.user_id == user_id, Job.book_id == book_id,
+               Job.kind == KIND_PROCESS, Job.state == FAILED, Job.outcome == FAILED, codex]
+    if expected is not None:
+        job_id, attempts, finished_at = expected
+        matches.extend((Job.id == job_id, Job.attempts == attempts, Job.finished_at == finished_at))
     try:
         resumed = session.scalar(
-            sa.update(Job).where(
-                Job.id == latest, Job.user_id == user_id, Job.book_id == book_id,
-                Job.kind == KIND_PROCESS, Job.state == FAILED, Job.outcome == FAILED, codex)
+            sa.update(Job).where(*matches)
             .values(state=QUEUED, outcome=None, error=None, finished_at=None,
                     claimed_by=None, claimed_at=None, heartbeat_at=None, not_before=None, attempts=0)
             .returning(Job).execution_options(synchronize_session=False, populate_existing=True))
         session.commit()
     except IntegrityError:
-        # A concurrent enqueue won the unique live-book slot. enqueue finds its row.
+        # A concurrent enqueue won the unique live-book slot.
         session.rollback()
         return None
     return resumed

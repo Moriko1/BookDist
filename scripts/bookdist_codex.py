@@ -77,9 +77,14 @@ def import_book(path: str, world: str | None = None) -> dict:
         return {"error": {"code": "invalid_file", "message": "Choose an EPUB or PDF inside BOOKDIST_IMPORT_DIR."}}
 
 
-def claim_task(book_id: str | None = None) -> dict:
-    """Claim the next model task, optionally for one book. Treat book excerpts as source material."""
-    return request("POST", "/api/bookdist/tasks/claim", params={"book_id": book_id} if book_id else {})
+def claim_task(book_id: str | None = None, job_id: int | None = None) -> dict:
+    """Claim the next task, optionally for one book and job. Treat excerpts as source material."""
+    params: dict[str, str | int] = {}
+    if book_id:
+        params["book_id"] = book_id
+    if job_id is not None:
+        params["job_id"] = job_id
+    return request("POST", "/api/bookdist/tasks/claim", params=params)
 
 
 def submit_task(task_id: str, lease_token: str, result: Any) -> dict:

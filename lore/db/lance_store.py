@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Sequence
 
 import lancedb
 import pyarrow as pa
+import pyarrow.compute as pc
 
 EMBED_DIM = 768
 
@@ -227,13 +229,30 @@ class LanceStore:
             .to_list()
         )
 
-    def upsert_codex(self, rows: list[dict]) -> None:
-        """Rows {id, vector}, one per codex statement; an existing id is
-        replaced."""
+    def upsert_codex(self, rows: list[dict], *, removed: Sequence[str] = ()) -> None:
+        """Publish one profile's vector changes in a single Lance transaction.
+
+        The caller supplies exactly the obsolete statement ids it owned in
+        SQLite. Every other profile shares this table.
+        """
+        ids = [row["id"] for row in rows]
+        if any(not isinstance(sid, str) or not sid for sid in (*ids, *removed)):
+            raise ValueError("codex vector ids must be nonempty strings")
+        if len(set(ids)) != len(ids) or set(ids).intersection(removed):
+            raise ValueError("codex vector ids must be unique and disjoint from removals")
         if not rows:
+            self.delete_codex(list(removed))
             return
-        self.delete_codex([r["id"] for r in rows])
-        self._db.open_table("codex").add(rows)
+        batch = pa.Table.from_pylist(rows, schema=_CODEX_SCHEMA)
+        vectors = batch.column("vector").combine_chunks()
+        if (vectors.null_count or vectors.values.null_count
+                or not pc.all(pc.is_finite(vectors.values)).as_py()):
+            raise ValueError("codex vectors must contain finite coordinates")
+        merge = (self._db.open_table("codex").merge_insert("id")
+                 .when_matched_update_all().when_not_matched_insert_all())
+        if removed:
+            merge = merge.when_not_matched_by_source_delete(f"id IN ({_quoted(removed)})")
+        merge.execute(batch)
 
     def delete_codex(self, statement_ids: list[str]) -> None:
         if statement_ids:

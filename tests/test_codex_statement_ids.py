@@ -1,9 +1,11 @@
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from lore.codex import store
+from lore.db.lance_store import EMBED_DIM, LanceStore
 from lore.db.sqlite import open_db
 
 
@@ -103,4 +105,74 @@ def test_allocation_holds_the_writer_lock_through_vector_sync(tmp_path):
     assert store.save_entry(rival, entry) == revived
     assert store.statement_ids(rival, ["first"]) == original
     rival.close()
+    conn.close()
+
+
+def test_lance_profile_merge_validates_whole_batch_and_scopes_deletion(tmp_path, monkeypatch):
+    lance = LanceStore(tmp_path / "vectors")
+
+    def row(sid, value):
+        return {"id": sid, "vector": [value] * EMBED_DIM}
+
+    def snapshot():
+        table = lance._db.open_table("codex")
+        return table.version, {r["id"]: r["vector"] for r in table.to_arrow().to_pylist()}
+
+    obsolete = "old' OR 1=1 --"
+    lance.upsert_codex([row("current", 1), row(obsolete, 2), row("neighbor", 3)])
+    before = snapshot()
+    for invalid in ([1], [float("nan")] * EMBED_DIM, [float("inf")] * EMBED_DIM):
+        with pytest.raises(ValueError):
+            lance.upsert_codex([row("current", 4), {"id": "new", "vector": invalid}],
+                               removed=[obsolete])
+        assert snapshot() == before
+
+    for rows, removed in (([row("current", 4)], ["current"]),
+                          ([row("current", 4), row("current", 5)], [])):
+        with pytest.raises(ValueError):
+            lance.upsert_codex(rows, removed=removed)
+        assert snapshot() == before
+
+    # Reject an otherwise valid batch inside Lance itself, after Arrow validation.
+    builder = type(lance._db.open_table("codex").merge_insert("id"))
+    execute = builder.execute
+    with monkeypatch.context() as scoped:
+        def failed_merge(self, rows):
+            self.when_matched_update_all(where="target.nonexistent = 1")
+            return execute(self, rows)
+        scoped.setattr(builder, "execute", failed_merge)
+        with pytest.raises(RuntimeError, match="nonexistent"):
+            lance.upsert_codex([row("current", 4), row("new", 5)], removed=[obsolete])
+        assert snapshot() == before
+
+    lance.upsert_codex([row("current", 4), row("new", 5)], removed=[obsolete])
+    version, rows = snapshot()
+    assert version == before[0] + 1
+    assert rows == {"current": row("current", 4)["vector"], "new": row("new", 5)["vector"],
+                    "neighbor": before[1]["neighbor"]}
+    lance.upsert_codex([row("current", 6)])
+    assert set(snapshot()[1]) == {"current", "new", "neighbor"}
+
+
+def test_invalid_dimension_preserves_same_id_aspect_update(tmp_path):
+    conn = open_db(tmp_path / "library.db")
+    lance = LanceStore(tmp_path / "vectors")
+    old = _entry(["same statement"])
+    sid, = store.save_entry(conn, old)
+    vector = [0.5] * EMBED_DIM
+    lance.upsert_codex([{"id": sid, "vector": vector}])
+    original = store.entries_for(conn, ["alias"])
+    version = lance._db.open_table("codex").version
+
+    def invalid_replacement(ids, removed):
+        assert ids == [sid] and removed == []
+        lance.upsert_codex([{"id": sid, "vector": [0.5]}], removed=removed)
+
+    updated = replace(old, statements=(replace(old.statements[0], aspect="identity"),))
+    with pytest.raises(ValueError):
+        store.save_entry(conn, updated, sync_vectors=invalid_replacement)
+    assert store.entries_for(conn, ["alias"]) == original
+    table = lance._db.open_table("codex")
+    assert table.version == version
+    assert table.to_arrow().to_pylist() == [{"id": sid, "vector": vector}]
     conn.close()

@@ -77,7 +77,7 @@ def request(config, job_id: int, book_id: str, site: str, prompt: str, schema, *
     return json.loads(row["result"]) if row["result"] is not None else None
 
 
-def claim(config, *, client_id: str, book_id: str | None = None):
+def claim(config, *, client_id: str, book_id: str | None = None, job_id: int | None = None):
     """Replay/renew this client's current lease or take the oldest available task."""
     if not isinstance(client_id, str) or not 1 <= len(client_id.strip()) <= 128:
         raise TaskError("invalid_client", "Provide a client ID of 1 to 128 characters.")
@@ -85,6 +85,9 @@ def claim(config, *, client_id: str, book_id: str | None = None):
         raise TaskError("invalid_book", "Provide a book ID of 1 to 200 characters.")
     scope = " AND book_id=?" if book_id is not None else ""
     scope_args = (book_id,) if book_id is not None else ()
+    if job_id is not None:
+        scope += " AND job_id=?"
+        scope_args += (job_id,)
     with _transaction(config) as db:
         now = time.time()
         row = db.execute("SELECT * FROM work WHERE result IS NULL AND client_id=? AND expires>?"

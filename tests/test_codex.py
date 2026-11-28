@@ -552,6 +552,72 @@ def test_stage_indexes_revived_alias_under_its_allocated_id(env) -> None:
     assert {r["id"]: r["vector"] for r in lance._db.open_table("codex").to_arrow().to_pylist()} == rows
 
 
+@pytest.mark.parametrize("fault", ["wrong_dimension", "sqlite_commit"])
+def test_failed_vector_replacement_resumes_from_durable_cache(env, fault) -> None:
+    config, conn, tmp_path, _world = env
+    stage, lance = _stage(env, _Client(ANSWERS))
+    assert run_book(conn, config, BOOK, [stage]).state == jobs.DONE
+    old = store.entries_for(conn, ["e1"])[0]
+    cache = build.cache_path(config.codex_dir, "e1", old.evidence_hash)
+    build.write_cached(cache, old.evidence_hash, CodexAnswer(
+        summary="A changed profile.", statements=[ANSWERS["Mira Voss"].statements[0],
+                                                   _item("change", Q3, "A new statement.")]))
+    with conn:
+        conn.execute("UPDATE codex_summaries SET prompt_hash='stale' WHERE entity_id='e1'")
+
+    def snapshot():
+        table = lance._db.open_table("codex")
+        return table.version, {r["id"]: r["vector"] for r in table.to_arrow().to_pylist()}
+
+    before = snapshot()
+    client = _Client({})
+    stage, _ = _stage(env, client, lance=lance)
+    if fault == "wrong_dimension":
+        async def embed(texts):
+            assert len(texts) == 2
+            return [[0.75] * EMBED_DIM, [0.75]]
+
+        async def close():
+            pass
+
+        stage._embed_factory = lambda config: (embed, close)
+    else:
+        # All statements and the Lance merge succeed. SQLite itself rejects COMMIT.
+        conn.executescript("""
+            CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY);
+            CREATE TEMP TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TEMP TRIGGER reject_profile AFTER INSERT ON main.codex_summaries
+                WHEN NEW.entity_id = 'e1' BEGIN INSERT INTO child VALUES (1); END;
+        """)
+    assert run_book(conn, config, BOOK, [stage]).state == jobs.FAILED
+    assert store.entries_for(conn, ["e1"])[0].statements == old.statements
+    assert store.summary_for(conn, "e1").prompt_hash == "stale"
+    if fault == "wrong_dimension":
+        assert snapshot() == before
+    else:
+        assert snapshot()[0] == before[0] + 1
+        # This connection owns the temporary failure trigger. A fresh connection
+        # below also demonstrates recovery from persistent SQL/cache/Lance data.
+    assert client.calls == 0
+
+    reopened = open_db(config.sqlite_path)
+    try:
+        clean_env = (config, reopened, tmp_path, _world)
+        restarted, persisted_lance = _stage(clean_env, client)
+        assert run_book(reopened, config, BOOK, [restarted]).state == jobs.DONE
+        statements = store.entries_for(reopened, ["e1"])[0].statements
+        assert [s.text for s in statements] == ["She keeps the Ledger.", "A new statement."]
+        assert statements[0].id == old.statements[0].id
+        table = persisted_lance._db.open_table("codex")
+        rows = {r["id"]: r["vector"] for r in table.to_arrow().to_pylist()}
+        assert set(rows) == set(store.statement_ids(reopened, ["e1", "e3"]))
+        for sid in store.statement_ids(reopened, ["e3"]):
+            assert rows[sid] == before[1][sid]
+        assert client.calls == 0
+    finally:
+        reopened.close()
+
+
 def test_disabled_stage_is_a_no_op(env) -> None:
     config, conn, tmp_path, _w = env
     config = config.model_copy(update={

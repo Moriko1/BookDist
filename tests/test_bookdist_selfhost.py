@@ -58,7 +58,9 @@ def test_selfhost_writers_import_only_their_own_valid_books(tmp_path, monkeypatc
     assert added.json()["world"]["name"] == "Local test world"
     assert send(client, payload, headers=auth(token)).json()["book_id"] == book_id
     status = client.get("/api/bookdist/status", params={"book_id": book_id}, headers=auth(token)).json()
-    assert status["job"] == {"state": "queued", "outcome": None}
+    with sessions() as db:
+        job_id = db.scalar(sa.select(Job.id).where(Job.book_id == book_id))
+    assert status["job"] == {"id": job_id, "state": "queued", "outcome": None}
     assert account.delete(mint + "/" + created.json()["id"]).status_code == 200
     assert client.post("/api/bookdist/tasks/claim", headers=auth(token)).status_code == 401
 
@@ -70,7 +72,7 @@ def test_processing_errors_keep_their_codes_and_mask_untrusted_details(code):
     assert error == {"code": code, "message": friendly.FIXED[code], "request_id": "ref"}
 
 
-@pytest.mark.parametrize("mode", ["legacy", "tagged", "other"])
+@pytest.mark.parametrize("mode", ["legacy", "tagged", "guarded", "other"])
 def test_continue_failed_process_keeps_the_codex_job_and_work(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("BOOKDIST_PROCESSING", "off" if mode == "other" else "codex")
     sessions, _ = central_sessions(tmp_path)
@@ -84,7 +86,7 @@ def test_continue_failed_process_keeps_the_codex_job_and_work(tmp_path, monkeypa
     app = make_app(base, sessions, selfhost=True, auth=make_settings(selfhost=True), providers={})
     client = sign_in(app, sessions, "alice")
     route = f"/api/books/{book}/continue"
-    if mode == "tagged":
+    if mode in {"tagged", "guarded"}:
         original = client.post(route).json()["job"]
     else:
         with sessions() as db:
@@ -92,6 +94,9 @@ def test_continue_failed_process_keeps_the_codex_job_and_work(tmp_path, monkeypa
     with sessions() as db:
         assert queue.claim_next(db, "worker").id == original
         queue.finish(db, original, "worker", failed=True, outcome="failed", error="embedding unavailable")
+        failed = db.get(Job, original)
+        expected = {"expected_job_id": original, "expected_attempts": failed.attempts,
+                    "expected_finished_at": failed.finished_at.isoformat()}
     conn = open_db(config.sqlite_path)
     try:
         jobs.start_job(conn, book, "load", 2, done=1)
@@ -99,7 +104,7 @@ def test_continue_failed_process_keeps_the_codex_job_and_work(tmp_path, monkeypa
     finally:
         conn.close()
     # Legacy jobs have no provider marker. The task is their durable provenance.
-    if mode != "tagged":
+    if mode not in {"tagged", "guarded"}:
         source = {"passages": [{"text": "Mara raised the lantern."}]}
         prompt = build_prompt(source["passages"][0]["text"])
         assert tasks.request(config, original, book, "extract", prompt, ChunkExtraction, source=source) is None
@@ -110,10 +115,20 @@ def test_continue_failed_process_keeps_the_codex_job_and_work(tmp_path, monkeypa
         # Ordinary provider checks still apply before Continue can enqueue.
         from tests.auth_fixtures import give_key
         give_key(sessions, "alice")
-    response = client.post(route)
+    if mode == "guarded":
+        for stale in ({"expected_job_id": original + 1}, {"expected_attempts": 2},
+                      {"expected_finished_at": NOW.isoformat()}):
+            refused = client.post(route, json={**expected, **stale})
+            assert refused.status_code == 409
+            with sessions() as db:
+                pending, = db.scalars(sa.select(Job)).all()
+                assert (pending.id, pending.state, pending.attempts) == (original, "failed", 1)
+    response = client.post(route, **({"json": expected} if mode == "guarded" else {}))
     assert response.status_code == 202, response.text
     resumed = response.json()["job"]
     assert (resumed == original) == (mode != "other")
+    if mode == "guarded":
+        assert client.post(route, json=expected).status_code == 409
     assert client.post(route).json()["job"] == resumed
     with sessions() as db:
         row = db.get(Job, resumed)

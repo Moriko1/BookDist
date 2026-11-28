@@ -47,13 +47,14 @@ def build_router(ctx: AuthContext, library_of) -> APIRouter:
             with ctx.sessions() as db:
                 job = db.scalar(sa.select(Job).where(Job.user_id == user.id, Job.book_id == book_id)
                                 .order_by(Job.id.desc()).limit(1))
-                result["job"] = {"state": job.state, "outcome": job.outcome} if job else None
+                result["job"] = {"id": job.id, "state": job.state, "outcome": job.outcome} if job else None
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     @router.post("/tasks/claim")
-    def claim(request: Request, book_id: str | None = Query(default=None, max_length=128)):
+    def claim(request: Request, book_id: str | None = Query(default=None, max_length=128),
+              job_id: int | None = Query(default=None, gt=0)):
         user, client = writer(ctx, request)
-        return JSONResponse(tasks.claim(library_of(user), client_id=client, book_id=book_id),
+        return JSONResponse(tasks.claim(library_of(user), client_id=client, book_id=book_id, job_id=job_id),
                             headers={"Cache-Control": "no-store"})
 
     @router.post("/tasks/submit")

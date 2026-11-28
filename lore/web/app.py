@@ -87,6 +87,14 @@ MCP_PORT = 8765
 MAX_QUESTION_CHARS = 2000
 
 
+class ContinueBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_job_id: int = Field(gt=0, strict=True)
+    expected_attempts: int = Field(gt=0, strict=True)
+    expected_finished_at: datetime
+
+
 class MoveBody(BaseModel):
     # An existing world's id or name; with `create`, the new world's name.
     world: int | str
@@ -559,7 +567,8 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
         return None if missing is None else JSONResponse(missing, status_code=409)
 
     def enqueue(user: CurrentUser, book_id: str, kind: str,
-                payload: dict | None = None, *, retry_config: LoreConfig | None = None):
+                payload: dict | None = None, *, retry_config: LoreConfig | None = None,
+                expected_retry: ContinueBody | None = None):
         """Queue the job centrally: (job, created). created is False when the
         book already has a live job, which is returned instead."""
         if sessions[0] is None:  # built on first use: local mode never needs it
@@ -570,9 +579,15 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
                     payload = {**(payload or {}), "processing": bookdist_tasks.PROVIDER}
                     if retry_config is not None:
                         work_job = bookdist_tasks.latest_work_job(retry_config, book_id)
-                        resumed = queue.retry_failed_codex(session, user.id, book_id, work_job)
+                        expected = None if expected_retry is None else (
+                            expected_retry.expected_job_id, expected_retry.expected_attempts,
+                            expected_retry.expected_finished_at)
+                        resumed = queue.retry_failed_codex(session, user.id, book_id, work_job,
+                                                          expected=expected)
                         if resumed is not None:
                             return resumed, False
+                if expected_retry is not None:
+                    return None, False
                 return queue.enqueue(session, user.id, book_id, kind, payload)
             except queue.UnknownUser:
                 raise HTTPException(401, "unknown user") from None
@@ -795,8 +810,11 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
             runner_slot.release()
 
     @api.post("/api/books/{book_id}/continue", status_code=202)
-    def continue_book(book_id: str, config: LoreConfig = Depends(user_config),
+    def continue_book(book_id: str, body: ContinueBody | None = None,
+                      config: LoreConfig = Depends(user_config),
                       user: CurrentUser = Depends(current_user)):
+        if body is not None and not (multi and bookdist):
+            return _api_error(409, "not_resumable", "expected job requires BookDist processing")
         if not multi and not runner_slot.acquire(blocking=False):
             return _api_error(409, "busy", "another book is being processed")
         handed_off = False
@@ -813,7 +831,10 @@ def create_app(config: LoreConfig, *, host: str = "127.0.0.1", port: int = 8766,
                     if (refused := needs_key(user)) is not None:
                         return refused
                     retry_config = config if job is not None and job.state == jobs.FAILED else None
-                    queued, _ = enqueue(user, book_id, KIND_PROCESS, retry_config=retry_config)
+                    queued, _ = enqueue(user, book_id, KIND_PROCESS, retry_config=retry_config,
+                                        expected_retry=body)
+                    if queued is None:
+                        return _api_error(409, "not_resumable", "the expected processing attempt changed")
                     if queued.kind != KIND_PROCESS:
                         return _api_error(409, "busy",
                                           "a move is already queued for this book")
