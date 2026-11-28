@@ -810,6 +810,12 @@ class CodexStage:
     async def _run(self, ctx, job_ctl, plan, cached, current, done: int) -> None:
         client = embed = embed_close = lance = None
 
+        def delete_vectors(ids):
+            nonlocal lance
+            if lance is None:
+                lance = self._lance_factory(ctx.config)
+            lance.delete_codex(ids)
+
         async def ask(index: int):
             """One entity's answer, cached as it arrives. An unusable answer
             is returned, not raised: it skips that entity and stops nothing."""
@@ -873,27 +879,25 @@ class CodexStage:
                             continue
                     entry = codex_build.verify_entry(
                         answer, entity, item.world_id, item.evidence, item.evidence_hash)
-                    old = codex_store.statement_ids(ctx.conn, [entity.id])
-                    if lance is None and (entry is not None or old):
-                        lance = self._lance_factory(ctx.config)
-                    new: list[str] = []
                     if entry is not None:
                         if embed is None:
                             embed, embed_close = self._embed_factory(ctx.config)
-                        new = [codex_store.statement_id(entity.id, i, s.text)
-                               for i, s in enumerate(entry.statements)]
                         vectors = await embed(
                             [f"{entity.name} ({s.aspect}): {s.text}"
                              for s in entry.statements])
-                        lance.upsert_codex([{"id": i, "vector": v}
-                                            for i, v in zip(new, vectors)])
-                    if set(old) - set(new):
-                        lance.delete_codex(sorted(set(old) - set(new)))
-                    # SQLite last: an entity is done once its rows are saved.
-                    if entry is not None:
-                        codex_store.save_entry(ctx.conn, entry)
-                    elif old:
-                        codex_store.delete_entities(ctx.conn, [entity.id])
+                        if lance is None:
+                            lance = self._lance_factory(ctx.config)
+
+                        def sync_vectors(ids, removed):
+                            lance.upsert_codex([{"id": sid, "vector": vector}
+                                                for sid, vector in zip(ids, vectors, strict=True)])
+                            if removed:
+                                lance.delete_codex(removed)
+
+                        codex_store.save_entry(ctx.conn, entry, sync_vectors=sync_vectors)
+                    else:
+                        codex_store.delete_entities(ctx.conn, [entity.id],
+                                                    delete_vectors=delete_vectors)
                     if fresh:
                         done += 1
                         job_ctl.advance(done)

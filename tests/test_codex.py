@@ -516,6 +516,42 @@ def test_a_rebuild_replaces_old_statements_everywhere(env) -> None:
     assert lance.count("codex") == 1
 
 
+def test_stage_indexes_revived_alias_under_its_allocated_id(env) -> None:
+    config, conn, _tmp_path, world = env
+    original, = store.save_entry(
+        conn, _entry("e1", world, "Earlier name", ["She keeps the Ledger."]))
+    graph = KuzuStore(config.kuzu_dir / "graph")
+    try:
+        graph.execute("MATCH (a:Entity {id:'e1'}), (b:Entity {id:'e2'}) "
+                      "CREATE (a)-[:ALIAS_OF]->(b)")
+        assert store.relink(conn, graph) == 1
+        graph.execute("MATCH (:Entity {id:'e1'})-[r:ALIAS_OF]->(:Entity {id:'e2'}) DELETE r")
+    finally:
+        graph.close()
+
+    stage, lance = _stage(env, _Client(ANSWERS))
+    moved_vector = [0.25] * EMBED_DIM
+    lance.upsert_codex([{"id": original, "vector": moved_vector}])
+    assert run_book(conn, config, BOOK, [stage]).state == jobs.DONE
+    revived = store.entries_for(conn, ["e1"])[0].statements[0]
+    assert revived.text == "She keeps the Ledger." and revived.id != original
+    assert store.statement_ids(conn, ["e2"]) == [original]
+    rows = {r["id"]: r["vector"] for r in lance._db.open_table("codex").to_arrow().to_pylist()}
+    assert rows[original] == moved_vector
+    assert rows[revived.id] == [0.5] * EMBED_DIM
+    assert set(rows) == set(store.statement_ids(conn, ["e1", "e2", "e3"]))
+
+    # A cache-only rebuild reuses the same fallback without touching the survivor.
+    with conn:
+        conn.execute("UPDATE codex_summaries SET prompt_hash='' WHERE entity_id='e1'")
+    cached = _Client({})
+    stage, _ = _stage(env, cached, lance=lance)
+    assert run_book(conn, config, BOOK, [stage]).state == jobs.DONE
+    assert cached.calls == 0
+    assert store.entries_for(conn, ["e1"])[0].statements[0].id == revived.id
+    assert {r["id"]: r["vector"] for r in lance._db.open_table("codex").to_arrow().to_pylist()} == rows
+
+
 def test_disabled_stage_is_a_no_op(env) -> None:
     config, conn, tmp_path, _w = env
     config = config.model_copy(update={

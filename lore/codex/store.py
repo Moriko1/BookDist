@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from dataclasses import dataclass
-from typing import Protocol, Sequence
+from typing import Callable, Protocol, Sequence
 
 # "identity" (who or what the entity is: occupation, status or position, its
 # tie to the main cast, what it is in the story) is first in stored order.
@@ -73,28 +73,48 @@ def _batches(items: Sequence[str], size: int = 500):
         yield list(items[start:start + size])
 
 
-def save_entry(conn: sqlite3.Connection, entry: CodexEntry) -> list[str]:
+def save_entry(
+    conn: sqlite3.Connection, entry: CodexEntry, *,
+    sync_vectors: Callable[[list[str], list[str]], None] | None = None,
+) -> list[str]:
     """Replace this entity's entry with `entry`. Idempotent. Returns the ids of
-    the statements it now holds, in order (the ids the vector index needs)."""
+    the statements it now holds, in order. Before commit, sync_vectors receives
+    these exact ids and the ids of any obsolete vectors owned by this entry."""
     ids: list[str] = []
     with conn:
-        conn.execute("DELETE FROM codex_entries WHERE entity_id=?",
-                     (entry.entity_id,))
+        # The first write locks out other writers before we inspect ownership.
         conn.execute("DELETE FROM codex_summaries WHERE entity_id=?",
                      (entry.entity_id,))
+        previous = {(pos, text): sid for pos, text, sid in conn.execute(
+            "SELECT position, statement, id FROM codex_entries WHERE entity_id=?",
+            (entry.entity_id,))}
+        old_ids = set(previous.values())
+        conn.execute("DELETE FROM codex_entries WHERE entity_id=?", (entry.entity_id,))
         conn.execute(
             "INSERT INTO codex_summaries (entity_id, world_id, name, kind,"
             " summary, prompt_hash, evidence_hash) VALUES (?,?,?,?,?,?,?)",
             (entry.entity_id, entry.world_id, entry.name, entry.kind,
              entry.summary, entry.prompt_hash, entry.evidence_hash))
         for position, s in enumerate(entry.statements):
-            sid = statement_id(entry.entity_id, position, s.text)
+            sid = previous.get((position, s.text))
+            if sid is None:
+                sid = statement_id(entry.entity_id, position, s.text)
+                # A relink leaves the original id with the surviving profile.
+                # A returning alias must not overwrite that row or its vector.
+                attempt = 0
+                while sid in old_ids or conn.execute(
+                        "SELECT 1 FROM codex_entries WHERE id=?", (sid,)).fetchone():
+                    attempt += 1
+                    scope = f"codex:{entry.world_id}:{entry.entity_id}:{attempt}"
+                    sid = statement_id(scope, position, s.text)
             ids.append(sid)
             conn.execute(
                 "INSERT INTO codex_entries (id, entity_id, world_id, aspect,"
                 " position, statement, quote, chunk_id) VALUES (?,?,?,?,?,?,?,?)",
                 (sid, entry.entity_id, entry.world_id, s.aspect, position,
                  s.text, s.quote, s.chunk_id))
+        if sync_vectors is not None:
+            sync_vectors(ids, sorted(old_ids.difference(ids)))
     return ids
 
 
@@ -120,18 +140,23 @@ def with_entries(conn: sqlite3.Connection,
     return out
 
 
-def delete_entities(conn: sqlite3.Connection,
-                    entity_ids: Sequence[str]) -> list[str]:
+def delete_entities(
+    conn: sqlite3.Connection, entity_ids: Sequence[str], *,
+    delete_vectors: Callable[[list[str]], None] | None = None,
+) -> list[str]:
     """Delete these entities' entries. Returns the statement ids that went, so
     the caller can drop them from the vector index too. Safe to repeat."""
-    gone = statement_ids(conn, entity_ids)
+    gone: list[str] = []
     with conn:
         for batch in _batches(sorted(set(entity_ids))):
             marks = ",".join("?" * len(batch))
-            conn.execute(f"DELETE FROM codex_entries WHERE entity_id IN ({marks})",
-                         batch)
             conn.execute(f"DELETE FROM codex_summaries WHERE entity_id IN ({marks})",
                          batch)
+            gone.extend(statement_ids(conn, batch))
+            conn.execute(f"DELETE FROM codex_entries WHERE entity_id IN ({marks})",
+                         batch)
+        if gone and delete_vectors is not None:
+            delete_vectors(gone)
     return gone
 
 
@@ -225,15 +250,14 @@ def relink(conn: sqlite3.Connection, kuzu: _Kuzu, lance=None) -> int:
             seen.add(entity_id)
         return entity_id if entity_id in alive else None
 
-    moved = dropped = 0
-    dropped_statements: list[str] = []
+    moved = 0
+    dropped_entities: list[str] = []
     for entity_id in sorted(held):
         if entity_id in alive and entity_id not in stubs:
             continue
         new = target(entity_id)
         if new is None or new in held:
-            dropped_statements += delete_entities(conn, [entity_id])
-            dropped += 1
+            dropped_entities.append(entity_id)
             continue
         with conn:
             for table in ("codex_summaries", "codex_entries"):
@@ -242,6 +266,7 @@ def relink(conn: sqlite3.Connection, kuzu: _Kuzu, lance=None) -> int:
         held.discard(entity_id)
         held.add(new)
         moved += 1
-    if lance is not None and dropped_statements:
-        lance.delete_codex(dropped_statements)
-    return moved + dropped
+    if dropped_entities:
+        delete_entities(conn, dropped_entities,
+                        delete_vectors=lance.delete_codex if lance is not None else None)
+    return moved + len(dropped_entities)
